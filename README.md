@@ -12,21 +12,21 @@ Live Deployment (Vercel Services): [https://meridian-p2p-compliance.vercel.app](
 
 ```mermaid
 flowchart TD
-    UI["Next.js 15 Workbench (/, /approvals, /vendors)"] -->|"Multipart PDF/Image or Sample Run"| API["FastAPI Backend (routes.py)"]
-    API -->|"SHA-256 + Magic Bytes"| PARSE["pdfplumber & pypdfium2 (pdf_parser.py)"]
+    UI["Next.js 15 Workbench"] -->|"Upload PDF or Image, or Run Sample"| API["FastAPI Backend (routes.py)"]
+    API -->|"SHA-256 and Magic Bytes"| PARSE["pdfplumber and pypdfium2 (pdf_parser.py)"]
     PARSE -->|"Digital Text Layer"| TEXT_LLM["SubQ Savant Text (strict json_schema)"]
-    PARSE -->|"Sparse Text (<60 chars) or Image"| VISION_LLM["SubQ Savant Vision (image_url + json_schema)"]
-    TEXT_LLM -->|"Incomplete / Subtotal Mismatch"| VISION_LLM
-    TEXT_LLM --> GUARD["Pre/Post Prompt-Injection Scanner & Stutter Retry"]
+    PARSE -->|"Sparse Text under 60 chars, or Image"| VISION_LLM["SubQ Savant Vision (image_url, json_schema)"]
+    TEXT_LLM -->|"Incomplete or Subtotal Mismatch"| VISION_LLM
+    TEXT_LLM --> GUARD["Pre and Post Prompt-Injection Scanner and Stutter Retry"]
     VISION_LLM --> GUARD
-    GUARD --> MATCH["Deterministic 3-Way Match & Decimal Rebate Math (policy.py)"]
-    MATCH --> CREW["Scoped ComplianceCrew (contract_auditor -> controller_briefer)"]
+    GUARD --> MATCH["Deterministic 3-Way Match and Decimal Math (policy.py)"]
+    MATCH --> CREW["Scoped ComplianceCrew (contract_auditor to controller_briefer)"]
     CREW --> GATE{"Deterministic Policy Gate (evaluate_policy_gate)"}
-    GATE -->|"hard_reject (SEC-01, Duplicate, Expired MSA)"| REJECT["Rejected + AuditLog (SHA-256)"]
-    GATE -->|"auto_approve (Clean & Within Limit)"| APPROVE["Auto-Approved + YTD Spend Update"]
-    GATE -->|"needs_human_review (Leakage or Over Limit)"| HITL["HumanFeedbackPending -> Neon (flow_states + pending_feedback)"]
-    HITL -->|"Async Controller Decision"| RESUME["Flow.from_pending() -> resume_async()"]
-    RESUME --> FINAL["Approved / Disputed / Rejected + AuditLog"]
+    GATE -->|"hard_reject: SEC-01, Duplicate, Expired MSA"| REJECT["Rejected and AuditLog (SHA-256)"]
+    GATE -->|"auto_approve: Clean and Within Limit"| APPROVE["Auto-Approved and YTD Spend Update"]
+    GATE -->|"needs_human_review: Leakage or Over Limit"| HITL["HumanFeedbackPending to Neon (flow_states, pending_feedback)"]
+    HITL -->|"Async Controller Decision"| RESUME["Flow.from_pending() and resume_async()"]
+    RESUME --> FINAL["Approved, Disputed, or Rejected and AuditLog"]
 ```
 
 ---

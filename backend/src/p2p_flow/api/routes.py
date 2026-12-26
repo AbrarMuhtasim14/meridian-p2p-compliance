@@ -17,8 +17,16 @@ from p2p_flow.config import BACKEND_DIR, Settings, get_settings
 from p2p_flow.db import repository
 from p2p_flow.db.engine import get_db
 from p2p_flow.db.models import AuditLog, ComplianceFinding, Invoice, PendingFeedbackRecord
-from p2p_flow.flow.p2p_flow import P2PComplianceFlow, get_default_persistence
-from p2p_flow.tools.pdf_parser import SUPPORTED_UPLOAD_SUFFIXES, detect_upload_media_type
+from p2p_flow.flow.p2p_flow import (
+    P2PComplianceFlow,
+    apply_extraction_correction,
+    get_default_persistence,
+)
+from p2p_flow.tools.pdf_parser import (
+    DocumentCorruptedError,
+    SUPPORTED_UPLOAD_SUFFIXES,
+    detect_upload_media_type,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -150,6 +158,17 @@ class DecisionRequest(BaseModel):
     reviewer_note: str = Field(default="", max_length=2000)
 
 
+class ExtractionCorrectionRequest(BaseModel):
+    vendor_code: str | None = Field(default=None, max_length=64)
+    vendor_name: str | None = Field(default=None, max_length=255)
+    po_number: str | None = Field(default=None, max_length=64)
+    invoice_number: str | None = Field(default=None, max_length=128)
+    invoice_date: str | None = Field(default=None, max_length=32)
+    due_date: str | None = Field(default=None, max_length=32)
+    notes: str | None = Field(default=None, max_length=2000)
+    confirm_legibility: bool = True
+
+
 class ContractOut(BaseModel):
     id: int
     contract_number: str
@@ -262,7 +281,10 @@ async def _execute_flow_for_pdf(
         pdf_path.name,
         settings.has_live_subq_key,
     )
-    outcome = await flow.kickoff_async()
+    try:
+        outcome = await flow.kickoff_async()
+    except DocumentCorruptedError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     # Both completed completion dicts and HumanFeedbackPending preserve the Neon invoice record.
     persisted_flow_id = (
         outcome.context.flow_id
@@ -320,7 +342,7 @@ async def upload_invoice(
     if suffix not in SUPPORTED_UPLOAD_SUFFIXES:
         raise HTTPException(
             status_code=400,
-            detail="Only .pdf, .png, .jpg, .jpeg, and .webp files are supported.",
+            detail="Only .pdf, .png, .jpg, .jpeg, .webp, .tiff, and .tif files are supported.",
         )
 
     payload = await file.read()
@@ -378,6 +400,40 @@ def get_invoice_endpoint(
     return _serialize_invoice_detail(db, inv)
 
 
+@router.patch("/api/invoices/{invoice_id}/correct", response_model=InvoiceDetailOut)
+def correct_invoice_extraction_endpoint(
+    invoice_id: int,
+    body: ExtractionCorrectionRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> InvoiceDetailOut:
+    updates = {
+        key: val
+        for key, val in body.model_dump(exclude={"confirm_legibility"}).items()
+        if val is not None
+    }
+    try:
+        apply_extraction_correction(
+            db,
+            settings,
+            invoice_id=invoice_id,
+            updates=updates,
+            confirm_legibility=body.confirm_legibility,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    db.expire_all()
+    inv = repository.get_invoice_by_id(db, invoice_id)
+    if inv is None:
+        raise HTTPException(status_code=404, detail=f"Invoice {invoice_id} not found.")
+    return _serialize_invoice_detail(db, inv)
+
+
 @router.get("/api/invoices/{invoice_id}/pdf")
 def download_invoice_pdf(
     invoice_id: int,
@@ -406,6 +462,8 @@ def download_invoice_pdf(
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
         ".webp": "image/webp",
+        ".tiff": "image/tiff",
+        ".tif": "image/tiff",
     }
     media_type = media_map.get(resolved.suffix.lower(), "application/octet-stream")
     return FileResponse(path=str(resolved), media_type=media_type, filename=resolved.name)

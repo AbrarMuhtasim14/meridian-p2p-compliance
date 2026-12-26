@@ -90,6 +90,9 @@ export interface InvoiceDetail extends InvoiceSummary {
       hard_block?: boolean;
       requires_human_approval?: boolean;
     };
+    uncertain_fields?: string[];
+    quality_warnings?: string[];
+    controller_corrected_fields?: string[];
     llm_usage?: {
       mode?: string;
       extraction_mode?: string;
@@ -244,4 +247,27 @@ export async function listAuditLogs(): Promise<AuditLogEntry[]> {
 
 export function getInvoicePdfUrl(invoiceId: number): string {
   return `${API_BASE_URL}/api/invoices/${invoiceId}/pdf`;
+}
+
+export interface ExtractionCorrectionPayload {
+  vendor_code?: string;
+  vendor_name?: string;
+  po_number?: string;
+  invoice_number?: string;
+  invoice_date?: string;
+  due_date?: string;
+  notes?: string;
+  confirm_legibility?: boolean;
+}
+
+export async function correctInvoiceExtraction(
+  invoiceId: number,
+  payload: ExtractionCorrectionPayload
+): Promise<InvoiceDetail> {
+  const res = await fetch(`${API_BASE_URL}/api/invoices/${invoiceId}/correct`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleJson<InvoiceDetail>(res);
 }

@@ -100,3 +100,60 @@ def test_upload_pause_and_controller_resume_via_api(
             assert all(item["flow_id"] != flow_id for item in pending_after)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_corrupted_pdf_returns_400_and_inline_correction_updates_hitl(
+    offline_settings: Settings, neon_cleanup
+) -> None:
+    app.dependency_overrides[get_settings] = lambda: offline_settings
+    try:
+        with TestClient(app) as client:
+            bad = client.post(
+                "/api/invoices/upload",
+                files={"file": ("broken.pdf", b"%PDF-1.4\ncorrupted body", "application/pdf")},
+            )
+            assert bad.status_code == 400
+
+            pdf_bytes = (SAMPLE_DIR / "inv_02_overbilled_qty.pdf").read_bytes()
+            up_resp = client.post(
+                "/api/invoices/upload",
+                files={"file": ("inv_02_overbilled_qty.pdf", pdf_bytes, "application/pdf")},
+            )
+            assert up_resp.status_code == 200
+            detail = up_resp.json()
+            flow_id = detail["flow_id"]
+            invoice_id = detail["id"]
+            neon_cleanup(
+                flow_id=flow_id,
+                invoice_id=invoice_id,
+                file_path=Path(detail["pdf_path"]),
+            )
+
+            patch_resp = client.patch(
+                f"/api/invoices/{invoice_id}/correct",
+                json={
+                    "invoice_number": "INV-2026-0102-REV1",
+                    "notes": "Controller verified invoice number from scan",
+                    "confirm_legibility": True,
+                },
+            )
+            assert patch_resp.status_code == 200
+            corrected = patch_resp.json()
+            assert corrected["invoice_number"] == "INV-2026-0102-REV1"
+            assert any(
+                log["action"] == "extraction_corrected" for log in corrected["audit_logs"]
+            )
+
+            pending_rows = client.get("/api/approvals/pending").json()
+            match_row = next(r for r in pending_rows if r["flow_id"] == flow_id)
+            assert match_row["invoice_number"] == "INV-2026-0102-REV1"
+
+            decide_resp = client.post(
+                f"/api/approvals/{flow_id}/decide",
+                json={"decision": "disputed", "reviewer_note": "Disputed after correction"},
+            )
+            assert decide_resp.status_code == 200
+            assert decide_resp.json()["invoice_number"] == "INV-2026-0102-REV1"
+            assert decide_resp.json()["status"] == "disputed"
+    finally:
+        app.dependency_overrides.clear()

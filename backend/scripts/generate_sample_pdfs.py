@@ -599,15 +599,21 @@ def render_scanned_receipt_png(
     return output_path
 
 
-def _render_scanned_pdf_wrapper(output_path: Path) -> None:
+def render_scanned_pdf_wrapper(
+    output_path: Path,
+    *,
+    voucher_number: str = "INV-2026-0109",
+    order_ref: str = "PO-2026-1009",
+    include_surcharge: bool = True,
+) -> Path:
     """Embed a rasterized scanned PNG inside a PDF (zero embedded digital text)."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_png = output_path.with_suffix(".tmp.png")
     render_scanned_receipt_png(
         tmp_png,
-        voucher_number="INV-2026-0109",
-        order_ref="PO-2026-1009",
-        include_surcharge=True,
+        voucher_number=voucher_number,
+        order_ref=order_ref,
+        include_surcharge=include_surcharge,
     )
     try:
         doc = SimpleDocTemplate(
@@ -623,9 +629,15 @@ def _render_scanned_pdf_wrapper(output_path: Path) -> None:
         doc.build([flowable])
     finally:
         tmp_png.unlink(missing_ok=True)
+    return output_path
 
 
-def _render_synonym_messy_pdf(output_path: Path) -> None:
+def render_synonym_messy_pdf(
+    output_path: Path,
+    *,
+    voucher_number: str = "INV-2026-0110",
+    order_ref: str = "PO-2026-1010",
+) -> Path:
     """Create an unstructured prose PDF with finance synonyms and no structured tables."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     doc = SimpleDocTemplate(
@@ -643,14 +655,14 @@ def _render_synonym_messy_pdf(output_path: Path) -> None:
     story = [
         Paragraph("REMITTANCE ADVICE & SETTLEMENT VOUCHER", head),
         Paragraph(
-            "Issued by <b>Acme Cloud Infrastructure Corp.</b> to Meridian Enterprise Holdings Inc. "
-            "For accounts payable reconciliation please reference <b>Remittance Doc: INV-2026-0110</b> "
+            f"Issued by <b>Acme Cloud Infrastructure Corp.</b> to Meridian Enterprise Holdings Inc. "
+            f"For accounts payable reconciliation please reference <b>Remittance Doc: {voucher_number}</b> "
             "issued on <b>2026-11-23</b> (payment due <b>2026-12-23</b> under <b>2/10 Net 30</b>).",
             body,
         ),
         Spacer(1, 0.2 * inch),
         Paragraph(
-            "This fulfillment covers <b>Linked Order #: PO-2026-1010</b>. Warehouse confirmation: "
+            f"This fulfillment covers <b>Linked Order #: {order_ref}</b>. Warehouse confirmation: "
             "shipped and accepted five (5) units of SKU <b>HW-PSU-1600W</b> (Titanium Redundant PSU "
             "1600W) priced at $240.00 per unit for an agreed hardware net extended amount of <b>$1,200.00</b>.",
             body,
@@ -669,6 +681,7 @@ def _render_synonym_messy_pdf(output_path: Path) -> None:
         ),
     ]
     doc.build(story)
+    return output_path
 
 
 def generate_all_pdfs(*, overwrite: bool = True) -> tuple[list[Path], list[Path]]:
@@ -718,11 +731,11 @@ def generate_all_pdfs(*, overwrite: bool = True) -> tuple[list[Path], list[Path]
         inv_paths.append(out)
 
     scanned_pdf = INVOICES_DIR / "inv_09_scanned_image_receipt.pdf"
-    _safe_build(scanned_pdf, lambda: _render_scanned_pdf_wrapper(scanned_pdf))
+    _safe_build(scanned_pdf, lambda: render_scanned_pdf_wrapper(scanned_pdf))
     inv_paths.append(scanned_pdf)
 
     synonym_pdf = INVOICES_DIR / "inv_10_synonym_messy_layout.pdf"
-    _safe_build(synonym_pdf, lambda: _render_synonym_messy_pdf(synonym_pdf))
+    _safe_build(synonym_pdf, lambda: render_synonym_messy_pdf(synonym_pdf))
     inv_paths.append(synonym_pdf)
 
     return msa_paths, inv_paths

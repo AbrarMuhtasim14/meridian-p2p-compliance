@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import {
   PendingApprovalItem,
+  correctInvoiceExtraction,
   decideApproval,
   formatCents,
   getInvoicePdfUrl,
@@ -21,6 +22,10 @@ import {
 export default function ApprovalsInboxPage() {
   const [items, setItems] = useState<PendingApprovalItem[]>([]);
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [editingFlowId, setEditingFlowId] = useState<string | null>(null);
+  const [editForms, setEditForms] = useState<
+    Record<string, { vendor_code: string; po_number: string; invoice_number: string }>
+  >({});
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [banner, setBanner] = useState<{
@@ -65,6 +70,35 @@ export default function ApprovalsInboxPage() {
       setBanner({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to resume flow",
+      });
+    } finally {
+      setSubmittingId(null);
+    }
+  }
+
+  async function handleSaveCorrection(item: PendingApprovalItem) {
+    if (!item.invoice_id) return;
+    const draft = editForms[item.flow_id];
+    if (!draft) return;
+    setSubmittingId(item.flow_id);
+    setBanner(null);
+    try {
+      const updated = await correctInvoiceExtraction(item.invoice_id, {
+        vendor_code: draft.vendor_code,
+        po_number: draft.po_number,
+        invoice_number: draft.invoice_number,
+        confirm_legibility: true,
+      });
+      setEditingFlowId(null);
+      setBanner({
+        kind: "success",
+        text: `Corrected ${updated.invoice_number} and re-ran deterministic 3-way match (leakage: ${formatCents(updated.leakage_cents)}).`,
+      });
+      await refresh();
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to apply extraction correction",
       });
     } finally {
       setSubmittingId(null);
@@ -222,6 +256,95 @@ export default function ApprovalsInboxPage() {
                           </div>
                         ))}
                       </div>
+                    </div>
+                  )}
+
+                  {item.invoice_id && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-600">
+                          Spotted a misread PO, Vendor, or Invoice ID? Fix &amp; re-match before deciding.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingFlowId === item.flow_id) {
+                              setEditingFlowId(null);
+                            } else {
+                              setEditForms((prev) => ({
+                                ...prev,
+                                [item.flow_id]: {
+                                  vendor_code: item.vendor_code,
+                                  po_number: item.po_number,
+                                  invoice_number: item.invoice_number,
+                                },
+                              }));
+                              setEditingFlowId(item.flow_id);
+                            }
+                          }}
+                          className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          {editingFlowId === item.flow_id ? "Close Editor" : "Edit Extracted Fields"}
+                        </button>
+                      </div>
+
+                      {editingFlowId === item.flow_id && editForms[item.flow_id] && (
+                        <div className="mt-3 grid gap-2 sm:grid-cols-4">
+                          <input
+                            type="text"
+                            value={editForms[item.flow_id].vendor_code}
+                            onChange={(e) =>
+                              setEditForms((prev) => ({
+                                ...prev,
+                                [item.flow_id]: {
+                                  ...prev[item.flow_id],
+                                  vendor_code: e.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="Vendor Code"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                          />
+                          <input
+                            type="text"
+                            value={editForms[item.flow_id].po_number}
+                            onChange={(e) =>
+                              setEditForms((prev) => ({
+                                ...prev,
+                                [item.flow_id]: {
+                                  ...prev[item.flow_id],
+                                  po_number: e.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="PO Number"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                          />
+                          <input
+                            type="text"
+                            value={editForms[item.flow_id].invoice_number}
+                            onChange={(e) =>
+                              setEditForms((prev) => ({
+                                ...prev,
+                                [item.flow_id]: {
+                                  ...prev[item.flow_id],
+                                  invoice_number: e.target.value,
+                                },
+                              }))
+                            }
+                            placeholder="Invoice Number"
+                            className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                          />
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleSaveCorrection(item)}
+                            className="rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            Save &amp; Re-Match
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 

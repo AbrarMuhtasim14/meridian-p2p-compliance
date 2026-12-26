@@ -86,6 +86,7 @@ def run_deterministic_three_way_match(
     current_invoice_id: int | None = None,
     injection_detected: bool = False,
     injection_rules: list[str] | None = None,
+    quality_warnings: list[str] | None = None,
 ) -> ThreeWayMatchResult:
     """Execute deterministic Python Decimal 3-way PO/Receipt/Contract math and rules."""
     findings: list[FindingItem] = []
@@ -531,6 +532,38 @@ def run_deterministic_three_way_match(
                 )
             )
 
+    uncertain_fields = [
+        str(f).strip() for f in (getattr(extracted, "uncertain_fields", None) or []) if str(f).strip()
+    ]
+    clean_warnings = [str(w).strip() for w in (quality_warnings or []) if str(w).strip()]
+
+    if uncertain_fields:
+        findings.append(
+            FindingItem(
+                finding_type="extraction_uncertainty",
+                severity="warning",
+                amount_impact_cents=0,
+                clause_citation="P2P Control POL-05 (Extraction Confidence Verification)",
+                explanation=(
+                    "Extraction flagged smudged, missing, or ambiguous fields requiring "
+                    f"controller verification: {', '.join(uncertain_fields)}."
+                ),
+            )
+        )
+    if clean_warnings:
+        findings.append(
+            FindingItem(
+                finding_type="scan_quality_warning",
+                severity="warning",
+                amount_impact_cents=0,
+                clause_citation="P2P Control POL-05 (Scan Legibility Standard)",
+                explanation=(
+                    "Source document triggered image legibility warnings: "
+                    f"{', '.join(clean_warnings)}."
+                ),
+            )
+        )
+
     total_variance_cents = sum(lm.variance_cents for lm in line_matches)
     leakage_cents = (
         max(0, overbilling_variance_cents)
@@ -549,6 +582,8 @@ def run_deterministic_three_way_match(
         and math_valid
         and leakage_cents == 0
         and not injection_detected
+        and not uncertain_fields
+        and not clean_warnings
         and all(lm.issue in ("ok", "discount_credit") for lm in line_matches)
     )
 
@@ -585,6 +620,8 @@ def run_deterministic_three_way_match(
         prohibited_surcharge_cents=prohibited_surcharge_cents,
         line_matches=line_matches,
         deterministic_findings=findings,
+        uncertain_fields=uncertain_fields,
+        quality_warnings=clean_warnings,
     )
 
 
@@ -634,6 +671,14 @@ def evaluate_policy_gate(
         )
     if any(lm.issue not in ("ok", "discount_credit") for lm in match.line_matches):
         review_reasons.append("One or more line items failed 3-way PO/Receipt verification.")
+    if match.uncertain_fields:
+        review_reasons.append(
+            f"Uncertain extracted fields ({', '.join(match.uncertain_fields)}) require controller confirmation."
+        )
+    if match.quality_warnings:
+        review_reasons.append(
+            f"Scan quality warnings ({', '.join(match.quality_warnings)}) require controller confirmation."
+        )
     if match.invoiced_total_cents > auto_approve_limit_cents:
         review_reasons.append(
             f"Invoice total (${match.invoiced_total_cents / 100:,.2f}) exceeds auto-approve threshold "

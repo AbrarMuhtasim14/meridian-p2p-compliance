@@ -1,21 +1,31 @@
 from p2p_flow.tools.pdf_parser import (
     SUPPORTED_IMAGE_SUFFIXES,
     SUPPORTED_UPLOAD_SUFFIXES,
+    DocumentCorruptedError,
     ParsedPdfDocument,
+    assess_image_quality,
     compute_file_sha256,
     detect_upload_media_type,
+    has_unreadable_font_glyphs,
     parse_invoice_document,
     parse_pdf_document,
+    preprocess_image_for_vision,
+    render_document_pages_with_quality,
     render_document_to_image_data_uris,
 )
 
 __all__ = [
+    "DocumentCorruptedError",
     "ParsedPdfDocument",
     "SUPPORTED_IMAGE_SUFFIXES",
     "SUPPORTED_UPLOAD_SUFFIXES",
+    "assess_image_quality",
     "compute_file_sha256",
     "detect_upload_media_type",
+    "has_unreadable_font_glyphs",
     "parse_invoice_document",
     "parse_pdf_document",
+    "preprocess_image_for_vision",
+    "render_document_pages_with_quality",
     "render_document_to_image_data_uris",
 ]

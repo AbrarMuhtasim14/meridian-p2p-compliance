@@ -14,6 +14,7 @@ from p2p_flow.flow.p2p_flow import (
 from p2p_flow.flow.policy import (
     compute_line_expected_cents,
     dollars_to_cents,
+    evaluate_policy_gate,
     run_deterministic_three_way_match,
 )
 from p2p_flow.flow.schemas import ExtractedInvoice, ExtractedLineItem
@@ -23,9 +24,13 @@ from p2p_flow.llm.subq_factory import (
     sanitize_json_schema_for_subq,
 )
 from p2p_flow.tools.pdf_parser import (
+    DocumentCorruptedError,
+    assess_image_quality,
     detect_upload_media_type,
+    has_unreadable_font_glyphs,
     parse_invoice_document,
     parse_pdf_document,
+    preprocess_image_for_vision,
     render_document_to_image_data_uris,
 )
 
@@ -216,3 +221,88 @@ def test_vendor_name_fallback_matches_without_vendor_code() -> None:
         assert res.vendor_found is True
         assert res.vendor_code == "VND-ACME"
         assert res.matched is True
+
+
+def test_corrupted_glyph_quality_preprocessing_tiff_and_uncertainty_gate(tmp_path: Path) -> None:
+    from PIL import Image
+    from reportlab.pdfgen import canvas
+
+    assert has_unreadable_font_glyphs("Invoice \uE001\uFFFD total") is True
+    assert has_unreadable_font_glyphs("Carrier charge (cid:42) USD") is True
+    assert has_unreadable_font_glyphs("Normal digital text INV-2026-0101") is False
+
+    # Synthesize a PDF whose embedded text contains CID artifacts even above 60 chars.
+    cid_pdf = tmp_path / "cid_broken.pdf"
+    c = canvas.Canvas(str(cid_pdf))
+    c.drawString(
+        72,
+        750,
+        "ACME CORP (cid:12) (cid:19) (cid:88) Invoice reference summary with long padding text exceeding sixty chars",
+    )
+    c.save()
+    parsed_cid = parse_invoice_document(cid_pdf)
+    assert parsed_cid.needs_vision is True
+    assert parsed_cid.vision_reason == "corrupted_or_unreadable_font_glyphs"
+    assert parsed_cid.vision_page_indices == (0,)
+
+    # Low-res + low-contrast multi-frame TIFF triggers quality warnings and upscales for Vision.
+    f1 = Image.new("RGB", (200, 120), color=(122, 122, 122))
+    f2 = Image.new("RGB", (200, 120), color=(130, 130, 130))
+    tiff_path = tmp_path / "scan_multipage.tiff"
+    f1.save(tiff_path, save_all=True, append_images=[f2], format="TIFF")
+    assert detect_upload_media_type("scan_multipage.tiff", tiff_path.read_bytes()) == "image/tiff"
+
+    parsed_tiff = parse_invoice_document(tiff_path)
+    assert parsed_tiff.page_count == 2
+    assert parsed_tiff.needs_vision is True
+    assert "low_resolution_image" in parsed_tiff.quality_warnings
+    assert "low_contrast_image" in parsed_tiff.quality_warnings
+
+    processed_img, proc_warnings = preprocess_image_for_vision(f1)
+    assert max(processed_img.size) >= 900
+    assert "low_resolution_image" in proc_warnings
+    uris = render_document_to_image_data_uris(tiff_path)
+    assert len(uris) == 2
+
+    bad_pdf = tmp_path / "broken.pdf"
+    bad_pdf.write_bytes(b"%PDF-1.4\nnot valid pdf objects")
+    with pytest.raises(DocumentCorruptedError):
+        parse_invoice_document(bad_pdf)
+
+    # Even with exact PO match, uncertain_fields or quality_warnings force human controller review.
+    sf = get_session_factory()
+    with sf() as db:
+        ext = ExtractedInvoice(
+            vendor_code="VND-ACME",
+            vendor_name="Acme Cloud Infrastructure Corp.",
+            po_number="PO-2026-1009",
+            invoice_number="INV-UNCERTAIN-01",
+            invoice_date="2026-11-22",
+            due_date="2026-12-22",
+            currency="USD",
+            line_items=[
+                ExtractedLineItem(
+                    sku="HW-NVME-4TB",
+                    description="Enterprise NVMe Drive 4TB",
+                    quantity=4,
+                    unit_price=350.0,
+                    line_total=1400.0,
+                    category="hardware",
+                )
+            ],
+            subtotal=1400.0,
+            tax_amount=0.0,
+            total_amount=1400.0,
+            payment_terms="2/10 Net 30",
+            notes="",
+            uncertain_fields=["po_number"],
+        )
+        res = run_deterministic_three_way_match(
+            db, ext, quality_warnings=["low_contrast_image"]
+        )
+        assert res.matched is False
+        finding_types = {f.finding_type for f in res.deterministic_findings}
+        assert {"extraction_uncertainty", "scan_quality_warning"}.issubset(finding_types)
+        gate = evaluate_policy_gate(res, auto_approve_limit_cents=500_000)
+        assert gate.outcome == "needs_human_review"
+        assert gate.requires_human_approval is True

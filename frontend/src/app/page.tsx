@@ -18,6 +18,7 @@ import {
   InvoiceDetail,
   InvoiceSummary,
   SampleInvoiceMeta,
+  correctInvoiceExtraction,
   formatCents,
   getInvoice,
   getInvoicePdfUrl,
@@ -95,10 +96,33 @@ export default function DashboardPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [editingExtract, setEditingExtract] = useState(false);
+  const [savingExtract, setSavingExtract] = useState(false);
+  const [editForm, setEditForm] = useState({
+    vendor_code: "",
+    po_number: "",
+    invoice_number: "",
+    invoice_date: "",
+    due_date: "",
+    notes: "",
+  });
   const [message, setMessage] = useState<{
     kind: "success" | "error";
     text: string;
   } | null>(null);
+
+  function syncEditForm(detail: InvoiceDetail | null) {
+    if (!detail) return;
+    const ext = detail.extracted_json || {};
+    setEditForm({
+      vendor_code: String(ext.vendor_code ?? detail.vendor_code ?? ""),
+      po_number: String(ext.po_number ?? detail.po_number ?? ""),
+      invoice_number: String(ext.invoice_number ?? detail.invoice_number ?? ""),
+      invoice_date: String(ext.invoice_date ?? detail.invoice_date ?? ""),
+      due_date: String(ext.due_date ?? detail.due_date ?? ""),
+      notes: String(ext.notes ?? ""),
+    });
+  }
 
   async function refreshAll(selectId?: number) {
     setLoading(true);
@@ -115,6 +139,7 @@ export default function DashboardPage() {
       if (targetId) {
         const detail = await getInvoice(targetId);
         setSelectedDetail(detail);
+        syncEditForm(detail);
       } else {
         setSelectedDetail(null);
       }
@@ -181,11 +206,41 @@ export default function DashboardPage() {
     try {
       const detail = await getInvoice(invoiceId);
       setSelectedDetail(detail);
+      setEditingExtract(false);
+      syncEditForm(detail);
     } catch (err) {
       setMessage({
         kind: "error",
         text: err instanceof Error ? err.message : "Failed to fetch invoice",
       });
+    }
+  }
+
+  async function handleCorrectionSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedDetail) return;
+    setSavingExtract(true);
+    setMessage(null);
+    try {
+      const updated = await correctInvoiceExtraction(selectedDetail.id, {
+        ...editForm,
+        confirm_legibility: true,
+      });
+      setSelectedDetail(updated);
+      syncEditForm(updated);
+      setEditingExtract(false);
+      setMessage({
+        kind: "success",
+        text: `Updated extracted fields & re-ran 3-way match for ${updated.invoice_number} (${updated.policy_decision})`,
+      });
+      await refreshAll(updated.id);
+    } catch (err) {
+      setMessage({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to save field corrections",
+      });
+    } finally {
+      setSavingExtract(false);
     }
   }
 
@@ -277,13 +332,13 @@ export default function DashboardPage() {
             Upload Invoice / Receipt (PDF or Image)
           </h2>
           <p className="mt-1 text-xs text-slate-600">
-            Hybrid router: pdfplumber digital text or automatic SubQ Savant Vision for scanned PDFs, JPG/PNG receipts, and synonym-rich layouts.
+            Hybrid router: pdfplumber digital text, broken-glyph detection, and adaptive SubQ Savant Vision for scanned PDFs, JPG/PNG/WEBP/TIFF receipts, and synonym-rich layouts.
           </p>
 
           <form onSubmit={handleUpload} className="mt-4 space-y-3">
             <input
               type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+              accept=".pdf,.png,.jpg,.jpeg,.webp,.tiff,.tif,application/pdf,image/png,image/jpeg,image/webp,image/tiff"
               onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
               className="block w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-700 file:mr-3 file:rounded-md file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white"
             />
@@ -450,6 +505,117 @@ export default function DashboardPage() {
                     </span>
                   </div>
                   {selectedDetail.match_summary_json.audit_report.executive_summary}
+                </div>
+              )}
+
+              {((selectedDetail.match_summary_json?.uncertain_fields?.length ?? 0) > 0 ||
+                (selectedDetail.match_summary_json?.quality_warnings?.length ?? 0) > 0) && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                  {(selectedDetail.match_summary_json?.uncertain_fields?.length ?? 0) > 0 && (
+                    <div>
+                      <span className="font-semibold">Uncertain Fields: </span>
+                      {selectedDetail.match_summary_json.uncertain_fields?.join(", ")}
+                    </div>
+                  )}
+                  {(selectedDetail.match_summary_json?.quality_warnings?.length ?? 0) > 0 && (
+                    <div>
+                      <span className="font-semibold">Scan Quality Warnings: </span>
+                      {selectedDetail.match_summary_json.quality_warnings?.join(", ")}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(selectedDetail.status === "awaiting_controller" ||
+                (selectedDetail.status === "rejected" &&
+                  !selectedDetail.findings.some(
+                    (f) => f.finding_type === "prompt_injection_detected"
+                  ))) && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700">
+                      Inline Extraction Correction &amp; Deterministic Re-Match
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        syncEditForm(selectedDetail);
+                        setEditingExtract((prev) => !prev);
+                      }}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      {editingExtract ? "Cancel" : "Edit Extracted Fields"}
+                    </button>
+                  </div>
+
+                  {editingExtract && (
+                    <form onSubmit={handleCorrectionSubmit} className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                      <label className="text-xs text-slate-600">
+                        Vendor Code
+                        <input
+                          type="text"
+                          value={editForm.vendor_code}
+                          onChange={(e) =>
+                            setEditForm((f) => ({ ...f, vendor_code: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                        />
+                      </label>
+                      <label className="text-xs text-slate-600">
+                        PO Number
+                        <input
+                          type="text"
+                          value={editForm.po_number}
+                          onChange={(e) =>
+                            setEditForm((f) => ({ ...f, po_number: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                        />
+                      </label>
+                      <label className="text-xs text-slate-600">
+                        Invoice Number
+                        <input
+                          type="text"
+                          value={editForm.invoice_number}
+                          onChange={(e) =>
+                            setEditForm((f) => ({ ...f, invoice_number: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                        />
+                      </label>
+                      <label className="text-xs text-slate-600">
+                        Invoice Date (YYYY-MM-DD)
+                        <input
+                          type="text"
+                          value={editForm.invoice_date}
+                          onChange={(e) =>
+                            setEditForm((f) => ({ ...f, invoice_date: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                        />
+                      </label>
+                      <label className="text-xs text-slate-600 sm:col-span-2">
+                        Notes
+                        <input
+                          type="text"
+                          value={editForm.notes}
+                          onChange={(e) =>
+                            setEditForm((f) => ({ ...f, notes: e.target.value }))
+                          }
+                          className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                        />
+                      </label>
+                      <div className="sm:col-span-2 flex justify-end">
+                        <button
+                          type="submit"
+                          disabled={savingExtract}
+                          className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          {savingExtract ? "Re-Verifying..." : "Save & Re-Verify 3-Way Match"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
               )}
 

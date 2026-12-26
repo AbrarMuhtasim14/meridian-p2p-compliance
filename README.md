@@ -50,13 +50,13 @@ Building an agentic finance system involves deciding where autonomy helps and wh
 
 Invoking multimodal Vision on every clean digital invoice wastes tokens and latency. Instead, `parse_invoice_document` (`backend/src/p2p_flow/tools/pdf_parser.py`) validates headers via magic bytes (`detect_upload_media_type`) and routes each document through an invariant-gated cascade in `ingest_and_match` (`backend/src/p2p_flow/flow/p2p_flow.py`):
 
-1. Image receipts (`.png`, `.jpg`, `.jpeg`, `.webp`) and sparse PDFs lacking an embedded text layer (`compact_text_len < 60`) render via `pypdfium2` + `PIL` (`render_document_to_image_data_uris`) and route directly to `extract_structured_multimodal_with_subq`.
+1. Image receipts (`.png`, `.jpg`, `.jpeg`, `.webp`, and multi-frame `.tiff`/`.tif`), sparse PDFs (`compact_text_len < 60`), and broken-font PDFs containing unreadable glyphs (`has_unreadable_font_glyphs` matching PUA/CID artifacts) selectively render only affected pages (`vision_page_indices`) via `pypdfium2` + `PIL`. Low-resolution or low-contrast scans undergo adaptive upscaling, autocontrast, and sharpening (`preprocess_image_for_vision`), with `quality_warnings` propagated alongside Vision output to `extract_structured_multimodal_with_subq`.
 2. Digital PDFs run through `extract_structured_with_subq` first. If parsing drops line items, returns an unknown vendor/PO identifier, or fails the line-sum invariant (`_needs_vision_recovery`), the flow automatically escalates to Vision and picks the cleaner structure (`_pick_cleaner_extraction`).
-3. Third-party vouchers frequently omit internal codes like `VND-ACME`. Injecting known active vendors into extraction prompts plus a normalized `Vendor.name` lookup fallback inside `run_deterministic_three_way_match` resolves entities deterministically without brittle regex rules.
+3. Third-party vouchers frequently omit internal codes like `VND-ACME`. Injecting known active vendors into extraction prompts plus a normalized `Vendor.name` lookup fallback inside `run_deterministic_three_way_match` resolves entities deterministically without brittle regex rules. Any illegible or ambiguous field surfaced in `uncertain_fields` or `quality_warnings` routes directly to controller review (`POL-05`).
 
 ### Event-driven async human-in-the-loop (HITL)
 
-Waiting synchronously for human approval stalls threads and fails under serverless execution limits. When `evaluate_policy_gate` returns `"needs_human_review"`, `@human_feedback` calls `PostgresApprovalQueueProvider` (`backend/src/p2p_flow/flow/feedback_provider.py`), raising CrewAI `HumanFeedbackPending`. `NeonFlowPersistence` (`backend/src/p2p_flow/persistence/neon_persistence.py`) commits both serialized `P2PFlowState` (`flow_states`) and `PendingFeedbackContext` (`pending_feedback`) to Neon Postgres and releases the request. Days or hours later, `POST /api/approvals/{flow_id}/decide` rehydrates the suspended graph via `P2PComplianceFlow.from_pending()` and finishes downstream execution through `await flow.resume_async(decision)`.
+Waiting synchronously for human approval stalls threads and fails under serverless execution limits. When `evaluate_policy_gate` returns `"needs_human_review"`, `@human_feedback` calls `PostgresApprovalQueueProvider` (`backend/src/p2p_flow/flow/feedback_provider.py`), raising CrewAI `HumanFeedbackPending`. `NeonFlowPersistence` (`backend/src/p2p_flow/persistence/neon_persistence.py`) commits both serialized `P2PFlowState` (`flow_states`) and `PendingFeedbackContext` (`pending_feedback`) to Neon Postgres and releases the request. During review on `/` or `/approvals`, controllers can also submit inline field corrections via `PATCH /api/invoices/{invoice_id}/correct` (`apply_extraction_correction`), re-running deterministic 3-way matching and updating Neon HITL checkpoints before calling `POST /api/approvals/{flow_id}/decide` to resume execution via `P2PComplianceFlow.from_pending()` and `await flow.resume_async(decision)`.
 
 ---
 
@@ -95,7 +95,7 @@ crewai-p2p-compliance/
 │   │   ├── llm/                       # SubQ Savant factory, schema sanitizer, injection detector
 │   │   ├── persistence/               # NeonFlowPersistence (flow_states + pending_feedback)
 │   │   └── tools/                     # pdfplumber + pypdfium2 multimodal parser & CrewAI tools
-│   └── tests/                         # 26 unit, persistence, API, and live E2E evaluation tests
+│   └── tests/                         # 28 unit, persistence, API, and live E2E evaluation tests
 └── frontend/                          # Next.js 15 App Router UI (/, /approvals, /vendors)
 ```
 
@@ -103,7 +103,7 @@ crewai-p2p-compliance/
 
 ## Evaluation and verification
 
-The `pytest` suite covers unit `Decimal` arithmetic, deterministic policy gates, Neon HITL checkpoint roundtrips, FastAPI validation, and 10 end-to-end compliance edge cases: clean auto-approval (`inv_01`), quantity overbilling (`inv_02`), prohibited fuel surcharge (`inv_03`), missed YTD tier rebate (`inv_04`), partial warehouse receipt (`inv_05`), duplicate replay (`inv_06`), expired MSA (`inv_07`), `SEC-01` prompt injection (`inv_08`), zero-text raster scan via Vision (`inv_09`), and unstructured prose synonym resolution (`inv_10`). Live SubQ Savant text and Vision tests plus browser UI checks against Neon Postgres (`26 passed` in `pytest`, `next build` exit `0`) verified token accounting, deterministic leakage totals, and async controller HITL resume.
+The `pytest` suite covers unit `Decimal` arithmetic, deterministic policy gates, Neon HITL checkpoint roundtrips, FastAPI validation (including `DocumentCorruptedError` HTTP `400` isolation and inline controller field correction sync), broken-font glyph/TIFF/image-quality checks, and 10 end-to-end compliance edge cases: clean auto-approval (`inv_01`), quantity overbilling (`inv_02`), prohibited fuel surcharge (`inv_03`), missed YTD tier rebate (`inv_04`), partial warehouse receipt (`inv_05`), duplicate replay (`inv_06`), expired MSA (`inv_07`), `SEC-01` prompt injection (`inv_08`), zero-text raster scan via Vision (`inv_09`), and unstructured prose synonym resolution (`inv_10`). Live SubQ Savant text and Vision tests against Neon Postgres (`28 passed` in `pytest`, `next build` exit `0`) verified schema compliance, token accounting, deterministic leakage totals, and async controller HITL resume.
 
 ---
 

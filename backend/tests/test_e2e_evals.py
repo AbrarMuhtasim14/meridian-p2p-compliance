@@ -125,19 +125,30 @@ async def test_live_subq_savant_end_to_end(neon_cleanup) -> None:
 async def test_live_subq_vision_scanned_pdf_and_synonym_receipt(
     neon_cleanup, tmp_path: Path
 ) -> None:
-    from scripts.generate_sample_pdfs import render_scanned_receipt_png
+    from scripts.generate_sample_pdfs import (
+        render_scanned_pdf_wrapper,
+        render_scanned_receipt_png,
+        render_synonym_messy_pdf,
+    )
 
     settings = get_settings()
     persistence = NeonFlowPersistence(settings.database_url, auto_init_schema=False)
 
     # 1. Scanned raster-image PDF (no embedded text) -> automatic SubQ Vision extraction + handling breach.
+    run_tag = uuid.uuid4().hex[:6].upper()
+    scanned_pdf = render_scanned_pdf_wrapper(
+        tmp_path / "scanned_voucher.pdf",
+        voucher_number=f"INV-LIVE-SCAN-{run_tag}",
+        order_ref="PO-2026-1009",
+        include_surcharge=True,
+    )
     scanned_flow_id = str(uuid.uuid4())
     neon_cleanup(flow_id=scanned_flow_id)
     scanned_flow = P2PComplianceFlow(
         initial_state=P2PFlowState(
             id=scanned_flow_id,
             correlation_id=uuid.uuid4().hex,
-            pdf_path=str(SAMPLE_DIR / "inv_09_scanned_image_receipt.pdf"),
+            pdf_path=str(scanned_pdf),
         ),
         persistence=persistence,
         app_settings=settings,
@@ -162,7 +173,7 @@ async def test_live_subq_vision_scanned_pdf_and_synonym_receipt(
     # 2. Direct PNG delivery receipt upload -> vision_image_receipt -> clean auto_approve.
     png_path = render_scanned_receipt_png(
         tmp_path / "clean_voucher.png",
-        voucher_number="INV-2026-0198",
+        voucher_number=f"INV-LIVE-PNG-{run_tag}",
         order_ref="PO-2026-1009",
         include_surcharge=False,
     )
@@ -191,13 +202,18 @@ async def test_live_subq_vision_scanned_pdf_and_synonym_receipt(
         assert (inv_png.match_summary_json or {}).get("llm_usage", {}).get("extraction_mode") == "vision_image_receipt"
 
     # 3. Unstructured prose/synonym digital PDF -> semantic extraction + fuel uplift detected.
+    syn_pdf = render_synonym_messy_pdf(
+        tmp_path / "synonym_voucher.pdf",
+        voucher_number=f"INV-LIVE-SYN-{run_tag}",
+        order_ref="PO-2026-1010",
+    )
     syn_flow_id = str(uuid.uuid4())
     neon_cleanup(flow_id=syn_flow_id)
     syn_flow = P2PComplianceFlow(
         initial_state=P2PFlowState(
             id=syn_flow_id,
             correlation_id=uuid.uuid4().hex,
-            pdf_path=str(SAMPLE_DIR / "inv_10_synonym_messy_layout.pdf"),
+            pdf_path=str(syn_pdf),
         ),
         persistence=persistence,
         app_settings=settings,

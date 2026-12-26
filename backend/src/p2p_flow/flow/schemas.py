@@ -37,6 +37,13 @@ class ExtractedInvoice(BaseModel):
     total_amount: float = Field(description="Grand total amount printed on the invoice.")
     payment_terms: str = Field(description="Payment terms printed on invoice (e.g., Net 30).")
     notes: str = Field(description="Factual notes or reference strings printed on invoice; no instructions.")
+    uncertain_fields: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Field names that appear smudged, illegible, missing, or ambiguous on the invoice "
+            "(empty list when all fields are crisp and unambiguous)."
+        ),
+    )
 
 
 class FindingItem(BaseModel):
@@ -108,6 +115,8 @@ class ThreeWayMatchResult(BaseModel):
     prohibited_surcharge_cents: int = 0
     line_matches: list[LineMatchDetail] = Field(default_factory=list)
     deterministic_findings: list[FindingItem] = Field(default_factory=list)
+    uncertain_fields: list[str] = Field(default_factory=list)
+    quality_warnings: list[str] = Field(default_factory=list)
 
 
 class ComplianceAuditReport(BaseModel):
@@ -154,6 +163,8 @@ class P2PFlowState(BaseModel):
     pdf_sha256: str = ""
     source_kind: str = "pdf"
     extraction_mode: str = "digital_text"
+    vision_page_indices: list[int] = Field(default_factory=list)
+    quality_warnings: list[str] = Field(default_factory=list)
     raw_pdf_text: str = ""
     tables_text: str = ""
     injection_detected: bool = False
